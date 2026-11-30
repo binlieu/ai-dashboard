@@ -491,7 +491,7 @@ video-stream .info {
     width: max-content;
     min-width: 24%;
     max-width: 48%;
-    color: #fff;
+    color: var(--text);
     opacity: 0.85;
     font-variant-numeric: tabular-nums;
     text-align: left;
@@ -962,7 +962,7 @@ video-stream .info {
     height: var(--fullscreen-forecast-height);
     align-items: center;
     overflow: hidden;
-    color: #fff;
+    color: var(--text);
     opacity: 0.85;
     font-variant-numeric: tabular-nums;
     text-align: center;
@@ -1471,11 +1471,11 @@ video-stream .info {
     left: auto;
 }
 
-/* Full-screen clock, weather and forecast must stay readable over any video, bright or dark:
-   white text with a thin dark outline, the same in every theme, icons and rain included. */
+/* Full-screen clock, weather and forecast use the theme's text colour (icons in its accent
+   colour) with a thin dark outline, so they stay readable over bright and dark video. */
 .fullscreen-info, .fullscreen-info *,
 .fullscreen-forecast, .fullscreen-forecast * {
-    color: #fff !important;
+    color: var(--text) !important;
 }
 
 .fullscreen-info, .fullscreen-forecast {
@@ -1484,6 +1484,6 @@ video-stream .info {
 
 .fullscreen-info .weather-icon,
 .fullscreen-forecast .weather-icon {
-    stroke: #fff !important;
+    stroke: var(--accent) !important;
     filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 2px rgb(0 0 0 / 80%));
 }
