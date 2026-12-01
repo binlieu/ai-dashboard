@@ -31,6 +31,7 @@ const nameInput = find('#camera-name');
 const rotationSelect = find('#rotation-interval');
 const themeSelect = find('#theme-select');
 const infoTile = find('#info-tile');
+const infoClock = find('#info-clock');
 const weatherForm = find('#weather-form');
 const deviceControls = find('#device-controls');
 const deviceList = find('#setup-device-list');
@@ -459,6 +460,21 @@ async function saveWeather(event) {
     }
 }
 
+// In 2×1 the info tile is a tall half of the screen, so its clock grows to fill the tile's
+// width (at most 30% of the tile's height, leaving room for the weather below it).
+function fitInfoClock() {
+    infoClock.style.removeProperty('font-size');
+    if (grid.dataset.layout !== '2x1' || infoTile.hidden || !infoClock.textContent) return;
+    const range = document.createRange();
+    range.selectNodeContents(infoClock);
+    const textWidth = range.getBoundingClientRect().width;
+    const base = parseFloat(getComputedStyle(infoClock).fontSize);
+    if (!textWidth || !infoClock.clientWidth) return;
+    const size = Math.min(base * infoClock.clientWidth / textWidth * 0.98, infoTile.clientHeight * 0.3);
+    if (size > base) infoClock.style.setProperty('font-size', `${Math.floor(size)}px`);
+}
+new ResizeObserver(fitInfoClock).observe(infoTile);
+
 function weatherTick() {
     const now = new Date();
     const parts = displayTimeParts(now);
@@ -468,6 +484,7 @@ function weatherTick() {
         infoMinute = minute;
         find('#info-clock').dateTime = now.toISOString();
         find('#info-clock').textContent = formatInfoTime(now);
+        fitInfoClock();
         fullscreenTile?.renderFullscreenInfo(now);
     }
     if (day !== infoDay) {
@@ -1548,6 +1565,7 @@ function renderPage() {
     infoTile.style.setProperty('grid-row', layout === 'auto' && !boundedAuto ? 'auto' : String(geometry.rows));
     grid.classList.toggle('spotlight-single', spotlight && state.cameras.length === 1 && !info);
     dashboard.dataset.effectiveLayout = layout;
+    fitInfoClock();
     grid.hidden = !state.cameras.length;
     find('#empty-state').hidden = Boolean(state.cameras.length);
     if (state.loaded && !state.cameras.length) {
