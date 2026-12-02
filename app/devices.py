@@ -5,7 +5,7 @@ import re
 import threading
 import time
 
-from .discovery import ip_for_mac, sweep_local_network, valid_ip
+from .discovery import Rescan, ip_for_mac, ips_for_mac, port_open, relocate, sweep_local_network, valid_ip
 from .identify import describe, identify_device
 from .kasa_control import ControlError
 from .store import MAX_DEVICES, StoreError
@@ -35,13 +35,16 @@ def _wrong_kind(identity):
 
 class DeviceService:
     def __init__(self, store, client, lookup=ip_for_mac, sweep=sweep_local_network,
-                 identify=identify_device, clock=time.monotonic):
+                 identify=identify_device, clock=time.monotonic, rescan=None, reachable=None):
         self.store, self.client = store, client
         self.lookup, self.sweep, self.identify, self.clock = lookup, sweep, identify, clock
+        self.rescan = Rescan(self.sweep) if rescan is None else rescan
+        self.reachable = (lambda ip: port_open(ip, 9999) or port_open(ip, 80)) if reachable is None else reachable
         self._lock = threading.RLock()
         self._operation_lock = threading.Lock()
         self._pending_operations = 0
         self._states, self._ips, self._next_poll = {}, {}, {}
+        self._next_relocate = {}
         self._wake, self._stop = threading.Event(), threading.Event()
         self._thread = None
 
@@ -171,7 +174,24 @@ class DeviceService:
             self._states.pop(device_id, None)
             self._ips.pop(device_id, None)
             self._next_poll.pop(device_id, None)
+            self._next_relocate.pop(device_id, None)
             self._wake.set()
+
+    def _relocate(self, device):
+        device_id = device["id"]
+        with self._lock:
+            now = self.clock()
+            if (self._stop.is_set() or self._states.get(device_id) != "unknown"
+                    or now < self._next_relocate.get(device_id, now)):
+                return
+            self._next_relocate[device_id] = now + 120
+            current = self._ips.get(device_id)
+        ip = relocate(device["mac"], current, reachable=self.reachable,
+                      lookup_all=ips_for_mac, rescan=self.rescan)
+        with self._lock:
+            if (ip is not None and self._ips.get(device_id) == current
+                    and self._states.get(device_id) == "unknown"):
+                self._remember_ip(device, ip)
 
     def refresh_once(self):
         with self._lock:
@@ -190,6 +210,9 @@ class DeviceService:
                 except StoreError:
                     state = "unknown"
                 self._record(device["id"], state)
+            # Probing and sweeping do not need the connection slot used for Kasa commands.
+            if state == "unknown":
+                self._relocate(device)
 
     def _run(self):
         while not self._stop.is_set():
