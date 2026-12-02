@@ -34,12 +34,12 @@ class RescanAcceptance(unittest.TestCase):
         self.assertFalse(rescan())                 # fruitless sweeps back off to 5 min
         clock.now += 1
         self.assertTrue(rescan())
-        clock.now += 899
-        self.assertFalse(rescan())                 # then 15 min
+        clock.now += 299
+        self.assertFalse(rescan())                 # 5 min is the ceiling
         clock.now += 1
         self.assertTrue(rescan())
-        clock.now += 900
-        self.assertTrue(rescan())                  # 15 min is the ceiling
+        clock.now += 300
+        self.assertTrue(rescan())
         rescan.reset()
         clock.now += 120
         self.assertTrue(rescan())                  # a find resets to 2 min

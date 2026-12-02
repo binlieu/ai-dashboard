@@ -58,9 +58,9 @@ class DiscoveryTests(unittest.TestCase):
         arp = ARP + '''
 ? (192.168.1.178) at AA:BB:CC:DD:EE:1 on en0 ifscope [ethernet]
 ? (999.168.1.179) at aa:bb:cc:dd:ee:01 on en1 ifscope [ethernet]
-? (192.168.1.177) at aa:bb:cc:dd:ee:01 on en1 ifscope [ethernet]
-? (192.168.1.179) at aa:bb:cc:dd:ee:02 on en1 ifscope [ethernet]'''
-        self.assertEqual(ips_for_mac('AA-BB-CC-DD-EE-01', arp), ['192.168.1.178', '192.168.1.177'])
+? (192.0.2.77) at aa:bb:cc:dd:ee:01 on en1 ifscope [ethernet]
+? (192.0.2.79) at aa:bb:cc:dd:ee:02 on en1 ifscope [ethernet]'''
+        self.assertEqual(ips_for_mac('AA-BB-CC-DD-EE-01', arp), ['192.168.1.178', '192.0.2.77'])
         self.assertEqual(ip_for_mac(MAC, arp), '192.168.1.178')
 
     @patch('app.discovery.subprocess.run')
@@ -142,7 +142,7 @@ class RescanTests(unittest.TestCase):
 
         rescan = Rescan(sweep, clock=lambda: now)
         self.assertTrue(rescan())
-        for delay in (120, 300, 900, 900):
+        for delay in (120, 300, 300, 300):
             now += delay - 11
             self.assertFalse(rescan())
             now += 1

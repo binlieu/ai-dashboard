@@ -79,7 +79,7 @@ def port_open(ip, port, timeout=1.0):
 
 
 class Rescan:
-    _intervals = (120, 300, 900)
+    _intervals = (120, 300)
 
     def __init__(self, sweep, clock=time.monotonic):
         self._sweep, self._clock = sweep, clock
