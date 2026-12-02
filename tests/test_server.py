@@ -736,18 +736,80 @@ class ServerTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_background_refresh_applies_once_and_never_sweeps(self):
+    def test_background_refresh_finds_moved_cameras_after_one_sweep_and_applies_once(self):
         self.store.add(MAC2)
-        self.lookup.side_effect = ['192.0.2.11', '192.0.2.12']
+        moved = {MAC1: ['192.0.2.21'], MAC2: ['192.0.2.22']}
+        arp = {MAC1: ['192.0.2.11']}
+        self.application.lookup_all = lambda mac: arp.get(mac, [])
+        self.application.camera_reachable = lambda ip: ip in ('192.0.2.21', '192.0.2.22')
+        self.sweep.side_effect = lambda: arp.update(moved)
+
         self.application.refresh_once()
         self.assertEqual(len(self.bridge.applied), 1)
-        self.lookup.side_effect = ['192.0.2.11', '192.0.2.12']
+        self.assertEqual([camera['ip'] for camera in self.bridge.applied[0]], ['192.0.2.21', '192.0.2.22'])
         self.application.refresh_once()
         self.assertEqual(len(self.bridge.applied), 1)
-        self.lookup.side_effect = ['192.0.2.21', '192.0.2.22']
+        self.sweep.assert_called_once_with()
+
+    def test_background_refresh_keeps_the_last_ip_and_limits_sweeps_when_camera_is_missing(self):
+        self.application.lookup_all = Mock(return_value=[])
+        self.application.camera_reachable = Mock(return_value=False)
+        for _ in range(3):
+            self.application.refresh_once()
+        self.assertEqual(self.application.camera('cam1')['ip'], '192.0.2.11')
+        self.assertEqual(self.bridge.applied, [])
+        self.sweep.assert_called_once_with()
+
+    def test_background_refresh_leaves_camera_lock_free_during_probe_and_sweep(self):
+        self.application.lookup_all = Mock(return_value=[])
+        lock_available = []
+
+        def check_lock():
+            acquired = []
+
+            def observe():
+                with self.application.lock:
+                    acquired.append(True)
+
+            observer = threading.Thread(target=observe, daemon=True)
+            observer.start()
+            observer.join(1)
+            lock_available.append(bool(acquired))
+
+        self.application.camera_reachable = lambda ip: check_lock() or False
+        self.sweep.side_effect = check_lock
         self.application.refresh_once()
-        self.assertEqual(len(self.bridge.applied), 2)
-        self.sweep.assert_not_called()
+        self.assertEqual(lock_available, [True, True])
+
+    def test_background_refresh_discards_results_for_removed_or_updated_cameras(self):
+        self.store.add(MAC2)
+        self.application.lookup_all = lambda mac: ['192.0.2.21' if mac == MAC1 else '192.0.2.22']
+        entered, release = threading.Event(), threading.Event()
+
+        def probe(ip):
+            if ip == '192.0.2.11':
+                entered.set()
+                release.wait(3)
+                return False
+            return True
+
+        self.application.camera_reachable = probe
+        worker = threading.Thread(target=self.application.refresh_once, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.assertTrue(self.application.lock.acquire(blocking=False))
+            try:
+                self.application.ips['cam1'] = '192.0.2.31'
+                self.application.remove('cam2')
+            finally:
+                self.application.lock.release()
+        finally:
+            release.set()
+            worker.join(1)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.application.ips, {'cam1': '192.0.2.31'})
+        self.assertEqual(len(self.bridge.applied), 1)
 
     def test_ambiguous_framing_and_duplicate_hosts_are_rejected(self):
         cases = [
@@ -817,6 +879,7 @@ class MainTests(unittest.TestCase):
             self.assertEqual(backup.call_args.args[2], (self.root.resolve(),))
             device_client.assert_called_once_with('dummy@example.com', 'synthetic-password')
             self.assertIs(devices.call_args[0][1], device_client.return_value)
+            self.assertIs(devices.call_args.kwargs['rescan'], server.call_args.args[1].rescan)
             devices.return_value.start.assert_called_once()
             devices.return_value.stop.assert_called_once()
             server.return_value.shutdown.assert_called_once()

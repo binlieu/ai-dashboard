@@ -10,7 +10,7 @@ import threading
 import webbrowser
 
 from .backup import BackupService
-from .discovery import resolve_cameras, sweep_local_network
+from .discovery import Rescan, resolve_cameras, sweep_local_network
 from .devices import DeviceService
 from .envfile import b64, env_get
 from .go2rtc import Go2RTC, Go2RTCError
@@ -51,10 +51,11 @@ def main(argv=None, repo=None):
             warning=lambda text: print(text, file=sys.stderr))
         bridge = Go2RTC(repo, user, password)
         weather = WeatherService(store)
-        devices = DeviceService(store, DeviceClient(user, password))
+        rescan = Rescan(sweep_local_network)
+        devices = DeviceService(store, DeviceClient(user, password), rescan=rescan)
         backup = BackupService(store, bridge.open_mp4, (repo,))
         application = DashboardApplication(store, bridge, user, b64(password),
-                                           weather=weather, devices=devices, backup=backup)
+                                           weather=weather, devices=devices, backup=backup, rescan=rescan)
         # Reserve the public port before any camera connection is opened.
         server = DashboardServer(("127.0.0.1", port), application, repo / "www")
         cameras = resolve_cameras(store.snapshot()["cameras"], sweep=sweep_local_network)

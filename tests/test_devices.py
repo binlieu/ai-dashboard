@@ -24,9 +24,13 @@ class DeviceTests(unittest.TestCase):
         self.client.set.return_value = True
         self.lookup, self.sweep = Mock(return_value=IP1), Mock()
         self.identify = Mock(return_value={"kind": "plug", "model": "HS103"})
+        self.reachable = Mock(return_value=True)
+        arp = patch("app.devices.ips_for_mac", return_value=[IP1, IP2])
+        self.lookup_all = arp.start()
+        self.addCleanup(arp.stop)
         self.now = 100.0
         self.service = DeviceService(self.store, self.client, self.lookup, self.sweep,
-                                     self.identify, lambda: self.now)
+                                     self.identify, lambda: self.now, reachable=self.reachable)
         self.addCleanup(self.service.stop)
 
     def assert_error(self, status, code, action, *args):
@@ -172,6 +176,109 @@ class DeviceTests(unittest.TestCase):
         self.service.refresh_once()
         self.assertEqual(self.service.settings()["devices"][0]["state"], "off")
         self.sweep.assert_not_called()
+
+    def test_button_failure_uses_only_plain_arp_and_does_not_retry_the_write(self):
+        self.service.add({"mac": MAC1})
+        self.lookup.reset_mock()
+        self.lookup.return_value = IP2
+        self.client.set.side_effect = ControlError("unreachable")
+
+        self.assert_error(502, "unreachable", self.service.set_state, "dev1", {"on": True})
+
+        self.client.set.assert_called_once_with(IP1, True)
+        self.lookup.assert_called_once_with(MAC1)
+        self.lookup_all.assert_not_called()
+        self.reachable.assert_not_called()
+        self.sweep.assert_not_called()
+
+    def test_failed_poll_finds_a_new_ip_after_sweeping_and_reads_it_next_poll(self):
+        self.store.add_device(MAC1, "Light")
+        self.client.read.side_effect = [ControlError("unreachable"), True]
+        self.lookup_all.return_value = [IP1]
+        self.reachable.side_effect = lambda ip: ip == IP2
+        self.sweep.side_effect = lambda: setattr(self.lookup_all, "return_value", [IP2])
+
+        self.service.refresh_once()
+        self.client.read.assert_called_once_with(IP1)
+        self.sweep.assert_called_once_with()
+        self.assertEqual(self.service.settings()["devices"][0]["state"], "unknown")
+
+        self.now += 3
+        self.service.refresh_once()
+        self.assertEqual(self.client.read.call_args_list, [call(IP1), call(IP2)])
+        self.assertEqual(self.service.settings()["devices"][0]["state"], "on")
+        self.client.set.assert_not_called()
+
+    def test_poll_with_no_known_ip_finds_one_for_the_next_poll(self):
+        self.store.add_device(MAC1, "Light")
+        self.lookup.return_value = None
+        self.lookup_all.return_value = [IP2]
+
+        self.service.refresh_once()
+        self.client.read.assert_not_called()
+        self.reachable.assert_called_once_with(IP2)
+
+        self.now += 3
+        self.service.refresh_once()
+        self.client.read.assert_called_once_with(IP2)
+        self.sweep.assert_not_called()
+
+    def test_failed_polls_limit_relocation_to_once_per_120_seconds_per_device(self):
+        self.store.add_device(MAC1, "Light")
+        self.lookup.side_effect = lambda mac: IP1 if mac == MAC1 else IP2
+        self.lookup_all.side_effect = lambda mac: [IP1] if mac == MAC1 else [IP2]
+        self.client.read.side_effect = ControlError("unreachable")
+        self.reachable.return_value = False
+        self.service.rescan = Mock(return_value=False)
+
+        self.service.refresh_once()
+        self.store.add_device(MAC2, "Fan")
+        for now in (103, 106, 217):
+            self.now = now
+            self.service.refresh_once()
+        self.assertEqual(self.reachable.call_args_list, [call(IP1), call(IP2)])
+        self.assertEqual(self.client.read.call_count, 7)
+
+        self.now = 220
+        self.service.refresh_once()
+        self.assertEqual(self.reachable.call_args_list, [call(IP1), call(IP2), call(IP1)])
+        self.now = 223
+        self.service.refresh_once()
+        self.assertEqual(self.reachable.call_args_list, [call(IP1), call(IP2), call(IP1), call(IP2)])
+
+    def test_background_sweep_does_not_delay_a_button_or_overwrite_its_result(self):
+        self.store.add_device(MAC1, "Light")
+        self.client.read.side_effect = ControlError("unreachable")
+        self.lookup_all.return_value = [IP1]
+        self.reachable.side_effect = lambda ip: ip == IP2
+        entered, release = threading.Event(), threading.Event()
+
+        def sweep():
+            entered.set()
+            release.wait(3)
+            self.lookup_all.return_value = [IP2]
+
+        self.sweep.side_effect = sweep
+        poller = threading.Thread(target=self.service.refresh_once, daemon=True)
+        results = []
+        button = threading.Thread(target=lambda: results.append(
+            self.service.set_state("dev1", {"on": True})), daemon=True)
+        poller.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            button.start()
+            button.join(1)
+            self.assertEqual([result["state"] for result in results], ["on"])
+        finally:
+            release.set()
+            poller.join(1)
+            if button.ident is not None:
+                button.join(1)
+        self.assertFalse(poller.is_alive())
+        self.client.read.side_effect = None
+        self.now += 15
+        self.service.refresh_once()
+        self.assertEqual(self.client.read.call_args_list, [call(IP1), call(IP1)])
 
     def test_polling_one_failed_device_does_not_skip_healthy_devices(self):
         self.store.add_device(MAC1, "Light")

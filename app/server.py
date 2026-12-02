@@ -14,7 +14,7 @@ import threading
 from urllib.parse import unquote, urlsplit
 
 from .backup import BackupError
-from .discovery import ip_for_mac, sweep_local_network, valid_ip
+from .discovery import Rescan, ip_for_mac, ips_for_mac, port_open, relocate, sweep_local_network, valid_ip
 from .go2rtc import MAX_FRAME, probe_camera
 from .identify import describe, identify_device
 from .security import check_request
@@ -29,13 +29,17 @@ CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; c
 class DashboardApplication:
     def __init__(self, store, bridge, user, password_b64, lookup=ip_for_mac,
                  sweep=sweep_local_network, probe=probe_camera, initial_cameras=None, weather=None,
-                 identify=identify_device, devices=None, backup=None):
+                 identify=identify_device, devices=None, backup=None, rescan=None,
+                 lookup_all=ips_for_mac, camera_reachable=None):
         self.store, self.bridge = store, bridge
         self.weather = weather if weather is not None else WeatherService(store)
         self.devices = devices
         self.backup = backup
         self._user, self._password_b64 = user, password_b64
         self.lookup, self.sweep, self.probe = lookup, sweep, probe
+        self.rescan = Rescan(self.sweep) if rescan is None else rescan
+        self.lookup_all = lookup_all
+        self.camera_reachable = (lambda ip: port_open(ip, 19443)) if camera_reachable is None else camera_reachable
         self.identify = identify
         self.lock = threading.RLock()
         self.ips = {camera["id"]: valid_ip(camera.get("ip")) for camera in (initial_cameras or [])}
@@ -120,13 +124,17 @@ class DashboardApplication:
             return {"layout": self.store.set_layout(body.get("layout"))}
 
     def refresh_once(self):
+        cameras = self.camera_list()
+        found = [relocate(camera["mac"], camera["ip"], reachable=self.camera_reachable,
+                          lookup_all=self.lookup_all, rescan=self.rescan) for camera in cameras]
         with self.lock:
             changed = False
-            for camera in self.store.snapshot()["cameras"]:
-                ip = valid_ip(self.lookup(camera["mac"]))
-                # An expired ARP entry alone does not invalidate an active stream.
-                if ip and self.ips.get(camera["id"]) != ip:
-                    self.ips[camera["id"]] = ip
+            current_macs = {camera["id"]: camera["mac"] for camera in self.store.snapshot()["cameras"]}
+            for camera, ip in zip(cameras, found):
+                camera_id, previous = camera["id"], camera["ip"]
+                if (ip is not None and ip != previous and current_macs.get(camera_id) == camera["mac"]
+                        and self.ips.get(camera_id) == previous):
+                    self.ips[camera_id] = ip
                     changed = True
             if changed:
                 try:
